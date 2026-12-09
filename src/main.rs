@@ -1,5 +1,8 @@
+mod jobs;
+
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Write};
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -47,6 +50,9 @@ enum Algorithm {
     about = "Hash files in parallel, printing results in argument order"
 )]
 struct Args {
+    /// Worker threads (default: RAYON_NUM_THREADS, otherwise auto-detect).
+    #[arg(short, long, value_name = "N")]
+    jobs: Option<NonZeroUsize>,
     #[arg(short, long, value_enum, default_value = "blake3")]
     algorithm: Algorithm,
     #[arg(required = true)]
@@ -106,6 +112,21 @@ fn hash_file(path: &Path, algorithm: Algorithm) -> io::Result<String> {
 
 fn main() -> io::Result<ExitCode> {
     let args = Args::parse();
+    let jobs = args
+        .jobs
+        .or_else(|| std::env::var("RAYON_NUM_THREADS").ok()?.parse().ok());
+    let jobs = jobs.map(NonZeroUsize::get).unwrap_or_else(|| {
+        let work = if matches!(args.algorithm, Algorithm::Blake3) {
+            usize::MAX
+        } else {
+            args.files.len()
+        };
+        jobs::automatic(work)
+    });
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(jobs)
+        .build_global()
+        .map_err(io::Error::other)?;
     let results: Vec<_> = args
         .files
         .par_iter()
