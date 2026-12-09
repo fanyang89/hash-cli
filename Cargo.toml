@@ -5,9 +5,10 @@ edition = "2024"
 
 [dependencies]
 blake2 = "0.10"
-blake3 = { version = "1", features = ["rayon", "mmap"] }
+blake3 = { version = "1", features = ["rayon"] }
 clap = { version = "4", features = ["derive"] }
 crc32fast = "1"
+indicatif = "0.18"
 md-5 = "0.10"
 rayon = "1"
 sha1 = "0.10"
@@ -17,3 +18,7 @@ xxhash-rust = { version = "0.8", features = ["xxh3", "std"] }
 
 [target.'cfg(target_env = "musl")'.dependencies]
 tikv-jemallocator = "0.7"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+tokio-uring = "0.4"
