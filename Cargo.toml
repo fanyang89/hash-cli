@@ -1,0 +1,14 @@
+[package]
+name = "hash-cli"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+blake3 = { version = "1", features = ["rayon", "mmap"] }
+clap = { version = "4", features = ["derive"] }
+rayon = "1"
+sha2 = "0.10"
+xxhash-rust = { version = "0.8", features = ["xxh3", "std"] }
+
+[target.'cfg(target_env = "musl")'.dependencies]
+tikv-jemallocator = "0.7"
