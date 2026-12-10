@@ -53,7 +53,7 @@ enum Algorithm {
     about = "Hash files in parallel, printing results in argument order"
 )]
 struct Args {
-    /// Read BLAKE3 or SHA-1 inputs using Linux io_uring.
+    /// Read inputs using Linux io_uring.
     #[cfg(target_os = "linux")]
     #[arg(long)]
     uring: bool,
@@ -66,13 +66,43 @@ struct Args {
     files: Vec<PathBuf>,
 }
 
-fn digest<D: Digest + Write>(mut reader: impl BufRead) -> io::Result<String>
-where
-    sha2::digest::Output<D>: std::fmt::LowerHex,
-{
-    let mut hasher = D::new();
-    io::copy(&mut reader, &mut hasher)?;
-    Ok(format!("{:x}", hasher.finalize()))
+struct Input<'a> {
+    file: File,
+    progress: &'a ProgressBar,
+    #[cfg(target_os = "linux")]
+    uring: bool,
+}
+
+impl Input<'_> {
+    fn read_chunks(self, mut update: impl FnMut(&[u8]) + Send) -> io::Result<()> {
+        #[cfg(target_os = "linux")]
+        if self.uring {
+            return uring::read_chunks(self.file, self.progress, update);
+        }
+        let mut reader = BufReader::with_capacity(256 * 1024, self.file);
+        loop {
+            let bytes = match reader.fill_buf() {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                result => result?,
+            };
+            if bytes.is_empty() {
+                return Ok(());
+            }
+            update(bytes);
+            let len = bytes.len();
+            reader.consume(len);
+            self.progress.inc(len as u64);
+        }
+    }
+
+    fn digest<D: Digest + Send>(self) -> io::Result<String>
+    where
+        sha2::digest::Output<D>: std::fmt::LowerHex,
+    {
+        let mut hasher = D::new();
+        self.read_chunks(|bytes| hasher.update(bytes))?;
+        Ok(format!("{:x}", hasher.finalize()))
+    }
 }
 
 fn blake3_stream(mut reader: impl Read + Send, progress: &ProgressBar) -> io::Result<String> {
@@ -161,54 +191,41 @@ fn hash_input(file: File, args: &Args, progress: &ProgressBar) -> io::Result<Str
         }
         return blake3_stream(file, progress);
     }
-    #[cfg(target_os = "linux")]
-    if args.uring && matches!(args.algorithm, Algorithm::Sha1) {
-        let mut hasher = sha1::Sha1::new();
-        uring::read_chunks(file, progress, |bytes| hasher.update(bytes))?;
-        return Ok(format!("{:x}", hasher.finalize()));
-    }
-    let mut reader = BufReader::with_capacity(256 * 1024, progress.wrap_read(file));
+    let input = Input {
+        file,
+        progress,
+        #[cfg(target_os = "linux")]
+        uring: args.uring,
+    };
     match args.algorithm {
         Algorithm::Blake3 => unreachable!(),
         Algorithm::Xxh3 => {
             let mut hasher = Xxh3::new();
-            io::copy(&mut reader, &mut hasher)?;
+            input.read_chunks(|bytes| hasher.update(bytes))?;
             Ok(format!("{:016x}", hasher.digest()))
         }
         Algorithm::Crc32 => {
             let mut hasher = crc32fast::Hasher::new();
-            loop {
-                let bytes = reader.fill_buf()?;
-                if bytes.is_empty() {
-                    break;
-                }
-                hasher.update(bytes);
-                let len = bytes.len();
-                reader.consume(len);
-            }
+            input.read_chunks(|bytes| hasher.update(bytes))?;
             Ok(format!("{:08x}", hasher.finalize()))
         }
-        Algorithm::Md5 => digest::<md5::Md5>(reader),
-        Algorithm::Sha1 => digest::<sha1::Sha1>(reader),
-        Algorithm::Sha224 => digest::<sha2::Sha224>(reader),
-        Algorithm::Sha256 => digest::<sha2::Sha256>(reader),
-        Algorithm::Sha384 => digest::<sha2::Sha384>(reader),
-        Algorithm::Sha512 => digest::<sha2::Sha512>(reader),
-        Algorithm::Sha3_224 => digest::<sha3::Sha3_224>(reader),
-        Algorithm::Sha3_256 => digest::<sha3::Sha3_256>(reader),
-        Algorithm::Sha3_384 => digest::<sha3::Sha3_384>(reader),
-        Algorithm::Sha3_512 => digest::<sha3::Sha3_512>(reader),
-        Algorithm::Blake2b512 => digest::<blake2::Blake2b512>(reader),
-        Algorithm::Blake2s256 => digest::<blake2::Blake2s256>(reader),
+        Algorithm::Md5 => input.digest::<md5::Md5>(),
+        Algorithm::Sha1 => input.digest::<sha1::Sha1>(),
+        Algorithm::Sha224 => input.digest::<sha2::Sha224>(),
+        Algorithm::Sha256 => input.digest::<sha2::Sha256>(),
+        Algorithm::Sha384 => input.digest::<sha2::Sha384>(),
+        Algorithm::Sha512 => input.digest::<sha2::Sha512>(),
+        Algorithm::Sha3_224 => input.digest::<sha3::Sha3_224>(),
+        Algorithm::Sha3_256 => input.digest::<sha3::Sha3_256>(),
+        Algorithm::Sha3_384 => input.digest::<sha3::Sha3_384>(),
+        Algorithm::Sha3_512 => input.digest::<sha3::Sha3_512>(),
+        Algorithm::Blake2b512 => input.digest::<blake2::Blake2b512>(),
+        Algorithm::Blake2s256 => input.digest::<blake2::Blake2s256>(),
     }
 }
 
 fn main() -> io::Result<ExitCode> {
     let args = Args::parse();
-    #[cfg(target_os = "linux")]
-    if args.uring && !matches!(args.algorithm, Algorithm::Blake3 | Algorithm::Sha1) {
-        return Err(io::Error::other("--uring supports blake3 and sha1"));
-    }
     let jobs = args
         .jobs
         .or_else(|| std::env::var("RAYON_NUM_THREADS").ok()?.parse().ok());
