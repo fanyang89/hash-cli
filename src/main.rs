@@ -53,7 +53,7 @@ enum Algorithm {
     about = "Hash files in parallel, printing results in argument order"
 )]
 struct Args {
-    /// Read BLAKE3 inputs using Linux io_uring.
+    /// Read BLAKE3 or SHA-1 inputs using Linux io_uring.
     #[cfg(target_os = "linux")]
     #[arg(long)]
     uring: bool,
@@ -153,9 +153,19 @@ fn hash_input(file: File, args: &Args, progress: &ProgressBar) -> io::Result<Str
         let _ = rustix::fs::fadvise(&file, 0, None, rustix::fs::Advice::Sequential);
         #[cfg(target_os = "linux")]
         if args.uring {
-            return uring::hash(file, progress);
+            let mut hasher = blake3::Hasher::new();
+            uring::read_chunks(file, progress, |bytes| {
+                hasher.update_rayon(bytes);
+            })?;
+            return Ok(hasher.finalize().to_hex().to_string());
         }
         return blake3_stream(file, progress);
+    }
+    #[cfg(target_os = "linux")]
+    if args.uring && matches!(args.algorithm, Algorithm::Sha1) {
+        let mut hasher = sha1::Sha1::new();
+        uring::read_chunks(file, progress, |bytes| hasher.update(bytes))?;
+        return Ok(format!("{:x}", hasher.finalize()));
     }
     let mut reader = BufReader::with_capacity(256 * 1024, progress.wrap_read(file));
     match args.algorithm {
@@ -196,8 +206,8 @@ fn hash_input(file: File, args: &Args, progress: &ProgressBar) -> io::Result<Str
 fn main() -> io::Result<ExitCode> {
     let args = Args::parse();
     #[cfg(target_os = "linux")]
-    if args.uring && !matches!(args.algorithm, Algorithm::Blake3) {
-        return Err(io::Error::other("--uring requires --algorithm blake3"));
+    if args.uring && !matches!(args.algorithm, Algorithm::Blake3 | Algorithm::Sha1) {
+        return Err(io::Error::other("--uring supports blake3 and sha1"));
     }
     let jobs = args
         .jobs
