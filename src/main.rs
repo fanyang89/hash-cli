@@ -221,10 +221,19 @@ fn main() -> io::Result<ExitCode> {
         .map(|path| hash_file(path, &args, &display))
         .collect();
     let mut output = io::stdout().lock();
+    let algorithm = args
+        .algorithm
+        .to_possible_value()
+        .expect("CLI algorithm has a name");
     let mut status = ExitCode::SUCCESS;
     for (path, result) in args.files.iter().zip(results) {
         match result {
-            Ok(hash) => writeln!(output, "{hash}  {}", path.display())?,
+            Ok(hash) => writeln!(
+                output,
+                "{}:{hash}  {}",
+                algorithm.get_name(),
+                path.display()
+            )?,
             Err(error) => {
                 eprintln!("{}: {error}", path.display());
                 status = ExitCode::FAILURE;

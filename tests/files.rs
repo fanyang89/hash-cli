@@ -62,7 +62,11 @@ fn hashes_abc_and_reports_missing_files() {
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(1));
-        assert_eq!(output.stdout, format!("{digest}  sample\n").as_bytes());
+        let algorithm = args.last().copied().unwrap_or("blake3");
+        assert_eq!(
+            output.stdout,
+            format!("{algorithm}:{digest}  sample\n").as_bytes()
+        );
         assert!(String::from_utf8_lossy(&output.stderr).contains("missing"));
     }
     fs::remove_file(dir.join("sample")).unwrap();
